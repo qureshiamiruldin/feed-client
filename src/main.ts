@@ -7,6 +7,7 @@ import { TokenService } from './modules/auth/application/token.service.js';
 import { PgRefreshTokensRepository } from './modules/auth/persistence/pg-refresh-tokens.repository.js';
 import { PgUsersRepository } from './modules/auth/persistence/pg-users.repository.js';
 import { FeedsService } from './modules/feeds/application/feeds.service.js';
+import { RulesService } from './modules/feeds/application/rules.service.js';
 import { ImportRowsCache, RunQueue } from './modules/feeds/application/run-queue.js';
 import { workerRunner } from './modules/feeds/engine/runner.js';
 import { PgFeedsRepository } from './modules/feeds/persistence/pg-feeds.repository.js';
@@ -25,6 +26,7 @@ const app = await buildApp({
   tokens,
   auth: new AuthService(new PgUsersRepository(pool), new PgRefreshTokensRepository(pool), new Argon2PasswordHasher(), tokens, config),
   feeds,
+  rules: new RulesService(feedsRepo, feeds, queue, workerRunner, rowsCache),
   readiness: async () => (await pool.query('SELECT 1')).rowCount === 1,
   logLevel: config.logLevel,
 });

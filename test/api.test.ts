@@ -11,8 +11,10 @@ import type { PasswordHasher } from '../src/modules/auth/domain/ports.js';
 import { PgRefreshTokensRepository } from '../src/modules/auth/persistence/pg-refresh-tokens.repository.js';
 import { PgUsersRepository } from '../src/modules/auth/persistence/pg-users.repository.js';
 import { FeedsService } from '../src/modules/feeds/application/feeds.service.js';
+import { RulesService } from '../src/modules/feeds/application/rules.service.js';
 import { ImportRowsCache, RunQueue } from '../src/modules/feeds/application/run-queue.js';
 import { inlineRunner } from '../src/modules/feeds/engine/runner.js';
+import type { FeedSpec, Rule } from '../src/modules/feeds/engine/types.js';
 import { PgFeedsRepository } from '../src/modules/feeds/persistence/pg-feeds.repository.js';
 import { freshTestDatabase } from './test-db.js';
 
@@ -22,6 +24,8 @@ const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const jwtCfg = { privateKeyPath: '', issuer: 'test-issuer', audience: 'test-aud', accessTtlS: 900 };
 const LENORA = 'data/feeds/feed_lenora_gs_uk';
 const csv = readFileSync(`${LENORA}/products.csv`);
+const spec = JSON.parse(readFileSync(`${LENORA}/spec.json`, 'utf8')) as FeedSpec;
+const lenoraRules: Rule[] = spec.rules.map((r, i) => ({ ...r, id: `r${i + 1}` }));
 
 let app: FastifyInstance;
 let pool: pg.Pool;
@@ -38,7 +42,7 @@ beforeAll(async () => {
   const cache = new ImportRowsCache(repo);
   queue = new RunQueue(repo, inlineRunner, cache, { info: () => undefined, error: () => undefined });
   const feeds = new FeedsService(repo, queue, cache);
-  app = await buildApp({ auth, tokens, feeds, logLevel: 'silent' });
+  app = await buildApp({ auth, tokens, feeds, rules: new RulesService(repo, feeds, queue, inlineRunner, cache), logLevel: 'silent' });
 }, 60_000);
 afterAll(async () => {
   await app?.close();
@@ -48,6 +52,7 @@ afterAll(async () => {
 type Headers = Record<string, string>;
 const bearer = (t?: string): Headers => (t ? { authorization: `Bearer ${t}` } : {});
 const post = (url: string, payload?: object, t?: string) => app.inject({ method: 'POST', url, payload: payload ?? {}, headers: bearer(t) });
+const put = (url: string, payload: object, t?: string) => app.inject({ method: 'PUT', url, payload, headers: bearer(t) });
 const get = (url: string, t?: string) => app.inject({ method: 'GET', url, headers: bearer(t) });
 const signup = async (email: string, company = 'Acme') =>
   (await post('/auth/signup', { name: 'Test User', email, company, password: 'Secret123' })).json() as { user: { id: string }; session: { accessToken: string; refreshToken: string } };
@@ -174,17 +179,74 @@ describe('workspaces, feeds, rules and export', () => {
     await queue.drained();
   });
 
+  it('validates draft rules', async () => {
+    const res = await put(`/feeds/${feedId}/rules/draft`, { rules: [{ name: '', order: 1, condition: { field: 'title', op: 'nope' }, actions: [] }], lookups: {} }, owner);
+    expect(res.statusCode).toBe(422);
+    expect(res.json().details.map((d: { path: string }) => d.path)).toEqual(expect.arrayContaining(['/rules/0/name', '/rules/0/condition/op', '/rules/0/actions']));
+  });
 
+  it('previews a draft with per-rule counts, samples and idempotency warnings', async () => {
+    const preview = await post(`/feeds/${feedId}/rules/preview`, { rules: lenoraRules, lookups: spec.lookups, focusRuleId: 'r10', lookupId: 'SHRG0153_W' }, owner);
+    expect(preview.statusCode).toBe(200);
+    const body = preview.json();
+    expect(body.rules.map((r: { rows_changed: number }) => r.rows_changed)).toEqual([1609, 3, 185, 248, 250, 1049, 166, 2, 3, 302, 183, 153, 1609, 1609, 1794]);
+    expect(body.focus).toMatchObject({ ruleId: 'r10', rowsChanged: 302 });
+    expect(body.focus.lookup.changes).toEqual(expect.arrayContaining([expect.objectContaining({ field: 'link', after: expect.stringMatching(/\?mtl=GL_9K_W$/) })]));
 
+    // Rule 6 without "title has no metal word": adds the metal again on every run.
+    const unsafe = lenoraRules.map((r) => (r.id === 'r7' ? { ...r, condition: { field: 'metal_label', op: 'is_not_empty' as const } } : r));
+    const warn = (await post(`/feeds/${feedId}/rules/preview`, { rules: unsafe, lookups: spec.lookups, focusRuleId: 'r7' }, owner)).json();
+    expect(warn.focus.warnings.join(' ')).toMatch(/Running twice/);
+  });
 
+  it('publishes numbered versions, runs them, and restores old ones into the draft', async () => {
+    expect((await put(`/feeds/${feedId}/rules/draft`, { rules: lenoraRules, lookups: spec.lookups }, owner)).json().hasUnpublishedChanges).toBe(true);
+    const pub = await post(`/feeds/${feedId}/rules/publish`, { note: 'First rules' }, owner);
+    expect(pub.statusCode).toBe(201);
+    expect(pub.json().version).toMatchObject({ version: 1, note: 'First rules', ruleCount: 15 });
+    expect((await post(`/feeds/${feedId}/rules/publish`, {}, owner)).statusCode).toBe(409);
+    await queue.drained();
+
+    const audit = (await get(`/feeds/${feedId}/audit`, owner)).json();
+    expect(audit.rule_version).toBe(1);
+    expect(audit.rules_applied[0]).toMatchObject({ name: 'Metal label', rows_changed: 1609 });
+    const h = (await get(`/feeds/${feedId}/products/sersolrd0002h`, owner)).json();
+    expect(h.before.id).toBe('h');
+    expect(h.after.gender).toBe('female');
+
+    await put(`/feeds/${feedId}/rules/draft`, { rules: lenoraRules.slice(0, 3), lookups: spec.lookups }, owner);
+    expect((await post(`/feeds/${feedId}/rules/publish`, { note: 'Trimmed' }, owner)).json().version.version).toBe(2);
+    await queue.drained();
+    expect((await get(`/feeds/${feedId}/rules/versions`, owner)).json().map((v: { version: number }) => v.version)).toEqual([2, 1]);
+    const restored = (await post(`/feeds/${feedId}/rules/versions/1/restore`, {}, owner)).json();
+    expect(restored.draft.rules).toHaveLength(15);
+    expect(restored.published.version).toBe(2);
+    expect(restored.hasUnpublishedChanges).toBe(true);
+    const discarded = (await post(`/feeds/${feedId}/rules/draft/discard`, {}, owner)).json();
+    expect(discarded.draft.rules).toHaveLength(3);
+  });
+
+  it('exports Google XML, privately and through the secret URL', async () => {
+    const xml = await get(`/feeds/${feedId}/export.xml`, owner);
+    expect(xml.statusCode).toBe(200);
+    expect(xml.headers['content-type']).toContain('application/xml');
+    expect(xml.body).toContain('xmlns:g="http://base.google.com/ns/1.0"');
+    expect(xml.body).toContain('<g:id>SHETR0012_W</g:id>');
+    expect(xml.body).not.toContain('unpaid_clicks');
+    const { exportPath } = (await get(`/feeds/${feedId}`, owner)).json();
+    const pub = await get(exportPath);
+    expect(pub.statusCode).toBe(200);
+    expect(pub.body).toBe(xml.body);
+    expect((await get(`/public/feeds/${'0'.repeat(64)}`)).statusCode).toBe(404);
+  });
 
   it('lets viewers read but not change, and hides feeds from non-members', async () => {
     const viewer = await signup('viewer@example.com', 'Viewer Co');
     await pool.query("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ($1, $2, 'viewer')", [workspaceId, viewer.user.id]);
     const v = viewer.session.accessToken;
     expect((await get(`/feeds/${feedId}/audit`, v)).statusCode).toBe(200);
-    expect((await get(`/feeds/${feedId}`, v)).json()).toMatchObject({ canEdit: false });
-    expect((await app.inject({ method: 'PUT', url: `/feeds/${feedId}/source`, payload: 'id\n1', headers: { ...bearer(v), 'content-type': 'text/csv' } })).statusCode).toBe(403);
+    expect((await get(`/feeds/${feedId}`, v)).json()).toMatchObject({ canEdit: false, exportPath: null });
+    expect((await put(`/feeds/${feedId}/rules/draft`, { rules: [], lookups: {} }, v)).statusCode).toBe(403);
     expect((await post(`/workspaces/${workspaceId}/feeds`, { name: 'X', channel: 'custom', country: 'GB' }, v)).statusCode).toBe(403);
 
     const stranger = (await signup('stranger@example.com', 'Other')).session.accessToken;

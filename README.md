@@ -3,7 +3,8 @@
 Backend for the client portal, behind the API gateway. Two modules:
 
 - **auth**: signup, login, refresh, logout, me. Issues the RS256 JWTs the gateway verifies.
-- **feeds**: workspaces, feeds, CSV upload, background runs and the audit. The engine is the TypeScript port of
+- **feeds**: workspaces, feeds, CSV upload, background runs, draft rules with live preview,
+  versioned publish and restore, Google Shopping XML export. The engine is the TypeScript port of
   `feedengine.py` (`src/modules/feeds/engine`, parity-tested on the Lenora feed) and runs in a
   worker thread with a time limit.
 
@@ -58,6 +59,13 @@ Viewers can read; every other role can edit (403 `FORBIDDEN` otherwise).
 | `PUT /feeds/{feedId}/source?filename=` | Body is the raw CSV/TSV (`text/csv`, up to 10 MB, 100k rows, needs an `id` column). Stores it and queues a run. Returns columns and 10 sample rows. |
 | `GET/POST /feeds/{feedId}/runs`, `GET /runs/{runId}` | Run history; start a run (202). |
 | `GET /feeds/{feedId}/audit`, `/products[/{id}]` | Results of the latest finished run (404 `NO_RUN` before the first). |
+| `GET /feeds/{feedId}/rules` | Draft, live version, whether the draft differs. |
+| `PUT /feeds/{feedId}/rules/draft`, `POST .../draft/discard` | Save the draft (validated); throw it away. |
+| `POST /feeds/{feedId}/rules/preview` | Runs unsaved rules on the latest file: per-rule counts and warnings, totals after, before/after samples for one rule. |
+| `POST /feeds/{feedId}/rules/publish` `{note?}` | Publishes the draft as the next version and queues a run (409 if nothing changed). |
+| `GET /feeds/{feedId}/rules/versions`, `POST .../versions/{n}/restore` | History; copy a version into the draft. |
+| `GET /feeds/{feedId}/export.xml` | Google Shopping RSS of the latest run, as a download. |
+| `GET /public/feeds/{token}` | No auth: the same XML at a secret URL for the channel's scheduled fetch. |
 
 Uploads: the file is parsed in memory and not kept as a file. Its rows go into PostgreSQL (`feed_import_rows.rows`, JSONB, one row per upload) with the filename, columns and size in `feed_imports`. Each run stores its audit in `runs.audit` and the cleaned rows in `run_outputs`. The parser (`engine/upload.ts`) reads UTF-8, UTF-16 and Windows-1252, comma/tab/semicolon/pipe separators, `g:` headers, and returns warnings (ragged rows, missing or repeated ids, Excel scientific notation, missing columns). Old uploads are kept; there is no clean-up yet.
 
@@ -69,10 +77,10 @@ uploads: `BODY_LIMIT_BYTES=10485760` in the gateway's `.env`.
 
 `npm test`: engine parity with `feedengine.py` (every rule count, audit before/after, idempotency,
 source unchanged, variant link fix) and API tests against a real `<DB_NAME>_test` database (dropped and
-recreated each run): auth, workspaces, upload, runs, audit, viewer rights.
+recreated each run): auth, workspaces, upload, runs, preview, publish, restore, export, viewer rights.
 `npm run typecheck`.
 
 ## Notes
 
 - `data/feeds/*/products.csv` is client data and is git-ignored.
-- User-supplied regexes run in a worker thread that is killed after 120 s.
+- User-supplied regexes run in a worker thread that is killed after 10 s (preview) or 120 s (runs).

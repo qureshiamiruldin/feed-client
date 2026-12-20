@@ -30,7 +30,7 @@ const ROUTES: RouteSpec[] = [
     name: 'feed-product', method: 'GET', path: '/feeds/{feedId}/products/{productId}', authMode: 'jwt',
     requiredScopes: ['feeds:read'], params: [pathParam('feedId'), pathParam('productId')],
   },
-  // Workspaces, feeds, uploads and runs.
+  // Phase 3: workspaces, feeds, uploads, runs, rules, export.
   feed('workspaces-list', 'GET', '/workspaces'),
   feed('workspaces-create', 'POST', '/workspaces'),
   feed('workspace-feeds-list', 'GET', '/workspaces/{workspaceId}/feeds', [pathParam('workspaceId')]),
@@ -40,6 +40,16 @@ const ROUTES: RouteSpec[] = [
   feed('feed-runs-list', 'GET', '/feeds/{feedId}/runs', [pathParam('feedId')]),
   feed('feed-runs-start', 'POST', '/feeds/{feedId}/runs', [pathParam('feedId')]),
   feed('run-get', 'GET', '/runs/{runId}', [pathParam('runId')]),
+  feed('rules-get', 'GET', '/feeds/{feedId}/rules', [pathParam('feedId')]),
+  feed('rules-draft-save', 'PUT', '/feeds/{feedId}/rules/draft', [pathParam('feedId')]),
+  feed('rules-draft-discard', 'POST', '/feeds/{feedId}/rules/draft/discard', [pathParam('feedId')]),
+  feed('rules-preview', 'POST', '/feeds/{feedId}/rules/preview', [pathParam('feedId')]),
+  feed('rules-publish', 'POST', '/feeds/{feedId}/rules/publish', [pathParam('feedId')]),
+  feed('rules-versions', 'GET', '/feeds/{feedId}/rules/versions', [pathParam('feedId')]),
+  feed('rules-restore', 'POST', '/feeds/{feedId}/rules/versions/{version}/restore', [pathParam('feedId'), pathParam('version', 'integer')]),
+  feed('feed-export-xml', 'GET', '/feeds/{feedId}/export.xml', [pathParam('feedId')]),
+  // Secret-URL feed for channels' scheduled fetch: the token is the credential.
+  { name: 'public-feed-xml', method: 'GET', path: '/public/feeds/{token}', authMode: 'none', requiredScopes: [], params: [pathParam('token')] },
 ];
 
 function feed(name: string, method: RouteSpec['method'], path: string, params: Param[] = []): RouteSpec {

@@ -4,6 +4,7 @@ import { parseUpload, UploadProblem, type ParsedUpload } from '../engine/upload.
 import { DEFAULT_GOOGLE_CHECKS } from '../engine/defaults.js';
 import { get } from '../engine/text.js';
 import type { Row } from '../engine/types.js';
+import { toGoogleXml } from '../engine/xml.js';
 import { canEdit, type FeedRecord, type FeedsRepository, type ImportRecord, type Role, type RunRecord } from './ports.js';
 import type { ImportRowsCache, RunQueue } from './run-queue.js';
 
@@ -98,6 +99,7 @@ export class FeedsService {
       lastRun: runs[0] ? runView(runs[0]) : null,
       publishedVersion: version?.version ?? null,
       // Secret URL for Merchant Center; only editors see it.
+      exportPath: canEdit(role) ? `/public/feeds/${f.exportToken}` : null,
     };
   }
 
@@ -217,4 +219,25 @@ export class FeedsService {
 
   // ---- export ----
 
+  async exportXml(feedId: string, userId: string) {
+    const { feed } = await this.access(feedId, userId);
+    return this.xmlFor(feed);
+  }
+
+  async publicXml(token: string) {
+    if (!/^[0-9a-f]{64}$/.test(token)) throw AppError.notFound('Feed');
+    const feed = await this.repo.findByExportToken(token);
+    if (!feed) throw AppError.notFound('Feed');
+    return this.xmlFor(feed);
+  }
+
+  private async xmlFor(feed: FeedRecord) {
+    const run = await this.latestRun(feed.id);
+    const output = await this.repo.runOutput(run.id);
+    if (!output) throw new AppError(404, 'NO_RUN', 'No results yet.');
+    let link = '';
+    try { link = new URL(get(output.rows[0] ?? {}, 'link')).origin; } catch { /* no usable product link */ }
+    const xml = toGoogleXml(output.rows, { title: feed.name, link, description: `${feed.name} product feed` });
+    return { xml, filename: `${feed.id}.xml`, generatedAt: run.finishedAt };
+  }
 }

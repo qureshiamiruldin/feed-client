@@ -7,12 +7,14 @@ import type { TokenService } from './modules/auth/application/token.service.js';
 import { registerAuthRoutes } from './modules/auth/http/auth.routes.js';
 import { makeAuthenticate } from './modules/auth/http/authenticate.js';
 import type { FeedsService } from './modules/feeds/application/feeds.service.js';
+import type { RulesService } from './modules/feeds/application/rules.service.js';
 import { registerFeedRoutes } from './modules/feeds/http/feeds.routes.js';
 
 export interface AppDeps {
   readonly auth: AuthService;
   readonly tokens: TokenService;
   readonly feeds: FeedsService;
+  readonly rules: RulesService;
   readonly readiness?: () => Promise<boolean>;
   readonly logLevel?: string;
 }
@@ -25,6 +27,14 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       level: deps.logLevel ?? 'info',
       // Never log credentials or tokens.
       redact: ['req.headers.authorization', 'req.headers.cookie', 'req.body.password', 'req.body.refreshToken'],
+      serializers: {
+        // The public feed URL's token is a secret: keep it out of logs.
+        req: (req: { method: string; url: string; id: string }) => ({
+          id: req.id,
+          method: req.method,
+          url: req.url.replace(/\/public\/feeds\/[^/?]+/, '/public/feeds/[token]'),
+        }),
+      },
     },
     bodyLimit: 1024 * 1024,
     // The gateway sets x-request-id; reuse it so logs line up across services.
@@ -69,6 +79,6 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
 
   const authenticate = makeAuthenticate(deps.tokens);
   registerAuthRoutes(app, deps.auth, authenticate);
-  registerFeedRoutes(app, deps.feeds, authenticate);
+  registerFeedRoutes(app, deps.feeds, deps.rules, authenticate);
   return app;
 }
