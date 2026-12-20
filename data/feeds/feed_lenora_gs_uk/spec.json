@@ -1,0 +1,516 @@
+{
+ "lookups": {
+  "metal_labels": {
+   "9K White Gold": "9K White Gold",
+   "9K Yellow Gold": "9K Yellow Gold",
+   "9K Rose Gold": "9K Rose Gold",
+   "950 Platinum": "Platinum"
+  },
+  "mtl_codes": {
+   "W": "GL_9K_W",
+   "Y": "GL_9K_Y",
+   "R": "GL_9K_R",
+   "PL": "PL_950_W"
+  }
+ },
+ "checks": [
+  {
+   "field": "item_group_id",
+   "severity": "error",
+   "message": "item_group_id is empty",
+   "fail_when": {
+    "field": "item_group_id",
+    "op": "is_empty"
+   }
+  },
+  {
+   "field": "gender",
+   "severity": "error",
+   "message": "gender is empty",
+   "fail_when": {
+    "field": "gender",
+    "op": "is_empty"
+   }
+  },
+  {
+   "field": "additional_image_link",
+   "severity": "error",
+   "message": "extra images include the shop logo",
+   "fail_when": {
+    "field": "additional_image_link",
+    "op": "contains",
+    "value": "logo"
+   }
+  },
+  {
+   "field": "id",
+   "severity": "error",
+   "message": "id shorter than 4 characters",
+   "fail_when": {
+    "field": "id",
+    "op": "shorter_than",
+    "value": 4
+   }
+  },
+  {
+   "field": "id",
+   "severity": "error",
+   "message": "same id on two rows",
+   "fail_when": {
+    "field": "id",
+    "op": "is_duplicate"
+   }
+  },
+  {
+   "field": "title",
+   "severity": "error",
+   "message": "title over 150 characters",
+   "fail_when": {
+    "field": "title",
+    "op": "longer_than",
+    "value": 150
+   }
+  },
+  {
+   "field": "shipping_weight",
+   "severity": "error",
+   "message": "shipping_weight has no unit",
+   "fail_when": {
+    "field": "shipping_weight",
+    "op": "matches_regex",
+    "value": "^\\d+(\\.\\d+)?$"
+   }
+  },
+  {
+   "field": "google_product_category",
+   "severity": "warning",
+   "message": "google_product_category is empty",
+   "fail_when": {
+    "field": "google_product_category",
+    "op": "is_empty"
+   }
+  },
+  {
+   "field": "product_type",
+   "severity": "warning",
+   "message": "product_type is empty",
+   "fail_when": {
+    "field": "product_type",
+    "op": "is_empty"
+   }
+  },
+  {
+   "field": "custom_label_5",
+   "severity": "warning",
+   "message": "custom_label_5 filled (not a Google field)",
+   "fail_when": {
+    "field": "custom_label_5",
+    "op": "is_not_empty"
+   }
+  },
+  {
+   "field": "title",
+   "severity": "warning",
+   "message": "title contains 'Engagment'",
+   "fail_when": {
+    "field": "title",
+    "op": "contains",
+    "value": "engagment"
+   }
+  },
+  {
+   "field": "description",
+   "severity": "warning",
+   "message": "description contains 'Engagment'",
+   "fail_when": {
+    "field": "description",
+    "op": "contains",
+    "value": "engagment"
+   }
+  },
+  {
+   "field": "link",
+   "severity": "warning",
+   "message": "variant link has no mtl= parameter",
+   "fail_when": {
+    "all": [
+     {
+      "field": "id",
+      "op": "matches_regex",
+      "value": "_(W|Y|R|PL)$"
+     },
+     {
+      "field": "link",
+      "op": "not_contains",
+      "value": "mtl="
+     }
+    ]
+   }
+  }
+ ],
+ "rules": [
+  {
+   "order": 1,
+   "name": "Metal label",
+   "condition": {
+    "field": "material",
+    "op": "is_not_empty"
+   },
+   "actions": [
+    {
+     "type": "lookup",
+     "table": "metal_labels",
+     "source": "material",
+     "target": "metal_label",
+     "default": ""
+    }
+   ]
+  },
+  {
+   "order": 2,
+   "name": "Broken id",
+   "condition": {
+    "all": [
+     {
+      "field": "id",
+      "op": "shorter_than",
+      "value": 4
+     },
+     {
+      "field": "mpn",
+      "op": "is_not_empty"
+     }
+    ]
+   },
+   "actions": [
+    {
+     "type": "copy_field",
+     "source": "mpn",
+     "target": "id"
+    }
+   ]
+  },
+  {
+   "order": 3,
+   "name": "Second-source rows",
+   "condition": {
+    "field": "item_group_id",
+    "op": "is_empty"
+   },
+   "actions": [
+    {
+     "type": "copy_field",
+     "source": "mpn",
+     "target": "item_group_id"
+    },
+    {
+     "type": "first_match",
+     "source": "title",
+     "target": "google_product_category",
+     "list": [
+      [
+       "earring",
+       "194"
+      ],
+      [
+       "necklace",
+       "192"
+      ],
+      [
+       "pendant",
+       "192"
+      ],
+      [
+       "bracelet",
+       "191"
+      ],
+      [
+       "ring",
+       "200"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "order": 4,
+   "name": "Spelling in title",
+   "condition": {
+    "field": "title",
+    "op": "contains",
+    "value": "engagment"
+   },
+   "actions": [
+    {
+     "type": "replace_text",
+     "target": "title",
+     "find": "Engagment",
+     "with": "Engagement"
+    }
+   ]
+  },
+  {
+   "order": 4.1,
+   "name": "Spelling in description",
+   "condition": {
+    "field": "description",
+    "op": "contains",
+    "value": "engagment"
+   },
+   "actions": [
+    {
+     "type": "replace_text",
+     "target": "description",
+     "find": "Engagment",
+     "with": "Engagement"
+    }
+   ]
+  },
+  {
+   "order": 5,
+   "name": "Wrong metal in title",
+   "condition": {
+    "all": [
+     {
+      "field": "metal_label",
+      "op": "is_not_empty"
+     },
+     {
+      "field": "title",
+      "op": "matches_regex",
+      "value": "gold|platinum|silver"
+     },
+     {
+      "field": "title",
+      "op": "not_contains",
+      "value": "{metal_label}"
+     }
+    ]
+   },
+   "actions": [
+    {
+     "type": "replace_text",
+     "target": "title",
+     "regex": true,
+     "find": "(9K |18K |14K )?(White|Yellow|Rose) Gold|(950 )?Platinum|Silver",
+     "with": "{metal_label}"
+    }
+   ]
+  },
+  {
+   "order": 6,
+   "name": "No metal in title",
+   "condition": {
+    "all": [
+     {
+      "field": "metal_label",
+      "op": "is_not_empty"
+     },
+     {
+      "field": "title",
+      "op": "not_matches_regex",
+      "value": "gold|platinum|silver"
+     }
+    ]
+   },
+   "actions": [
+    {
+     "type": "add_end",
+     "target": "title",
+     "text": " in {metal_label}"
+    }
+   ]
+  },
+  {
+   "order": 7,
+   "name": "Same value two ways (label 2)",
+   "condition": {
+    "field": "custom_label_2",
+    "op": "in_list",
+    "value": [
+     "normal"
+    ]
+   },
+   "actions": [
+    {
+     "type": "change_case",
+     "target": "custom_label_2",
+     "mode": "title"
+    }
+   ]
+  },
+  {
+   "order": 7.1,
+   "name": "Same value two ways (label 4)",
+   "condition": {
+    "field": "custom_label_4",
+    "op": "in_list",
+    "value": [
+     "lab grown diamond"
+    ]
+   },
+   "actions": [
+    {
+     "type": "change_case",
+     "target": "custom_label_4",
+     "mode": "title"
+    }
+   ]
+  },
+  {
+   "order": 8,
+   "name": "Variant link",
+   "condition": {
+    "all": [
+     {
+      "field": "id",
+      "op": "matches_regex",
+      "value": "_(W|Y|R|PL)$"
+     },
+     {
+      "field": "link",
+      "op": "not_contains",
+      "value": "mtl="
+     }
+    ]
+   },
+   "actions": [
+    {
+     "type": "extract",
+     "source": "id",
+     "pattern": "_(W|Y|R|PL)$",
+     "target": "variant_code"
+    },
+    {
+     "type": "lookup",
+     "table": "mtl_codes",
+     "source": "variant_code",
+     "target": "mtl_code"
+    },
+    {
+     "type": "url_edit",
+     "target": "link",
+     "remove_fragment": true,
+     "set_params": {
+      "mtl": "{mtl_code}"
+     }
+    }
+   ]
+  },
+  {
+   "order": 9,
+   "name": "Logo in extra images",
+   "condition": {
+    "field": "additional_image_link",
+    "op": "contains",
+    "value": "logo"
+   },
+   "actions": [
+    {
+     "type": "list_edit",
+     "target": "additional_image_link",
+     "keep_when": {
+      "all": [
+       {
+        "field": "item",
+        "op": "starts_with",
+        "value": "http"
+       },
+       {
+        "field": "item",
+        "op": "not_contains",
+        "value": "logo"
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "order": 10,
+   "name": "Missing gender (default assumed: female)",
+   "condition": {
+    "field": "gender",
+    "op": "is_empty"
+   },
+   "actions": [
+    {
+     "type": "set_value",
+     "target": "gender",
+     "value": "female"
+    },
+    {
+     "type": "set_value",
+     "target": "age_group",
+     "value": "adult"
+    }
+   ]
+  },
+  {
+   "order": 11,
+   "name": "Weight unit (grams assumed)",
+   "condition": {
+    "field": "shipping_weight",
+    "op": "matches_regex",
+    "value": "^\\d+(\\.\\d+)?$"
+   },
+   "actions": [
+    {
+     "type": "add_end",
+     "target": "shipping_weight",
+     "text": " g"
+    }
+   ]
+  },
+  {
+   "order": 12,
+   "name": "No identifiers",
+   "condition": {
+    "all": [
+     {
+      "field": "mpn",
+      "op": "is_empty"
+     },
+     {
+      "field": "gtin",
+      "op": "is_empty"
+     }
+    ]
+   },
+   "actions": [
+    {
+     "type": "set_value",
+     "target": "identifier_exists",
+     "value": "no"
+    }
+   ]
+  },
+  {
+   "order": 13,
+   "name": "Invalid fields + helpers",
+   "condition": null,
+   "actions": [
+    {
+     "type": "drop_field",
+     "target": "custom_label_5"
+    },
+    {
+     "type": "drop_field",
+     "target": "custom_label_6"
+    },
+    {
+     "type": "drop_field",
+     "target": "custom_label_7"
+    },
+    {
+     "type": "drop_field",
+     "target": "variant_code"
+    },
+    {
+     "type": "drop_field",
+     "target": "mtl_code"
+    }
+   ]
+  }
+ ]
+}

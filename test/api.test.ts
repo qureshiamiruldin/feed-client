@@ -1,0 +1,195 @@
+import { generateKeyPairSync } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import type { FastifyInstance } from 'fastify';
+import { decodeJwt, decodeProtectedHeader } from 'jose';
+import type pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { buildApp } from '../src/app.js';
+import { AuthService } from '../src/modules/auth/application/auth.service.js';
+import { TokenService } from '../src/modules/auth/application/token.service.js';
+import type { PasswordHasher } from '../src/modules/auth/domain/ports.js';
+import { PgRefreshTokensRepository } from '../src/modules/auth/persistence/pg-refresh-tokens.repository.js';
+import { PgUsersRepository } from '../src/modules/auth/persistence/pg-users.repository.js';
+import { FeedsService } from '../src/modules/feeds/application/feeds.service.js';
+import { ImportRowsCache, RunQueue } from '../src/modules/feeds/application/run-queue.js';
+import { inlineRunner } from '../src/modules/feeds/engine/runner.js';
+import { PgFeedsRepository } from '../src/modules/feeds/persistence/pg-feeds.repository.js';
+import { freshTestDatabase } from './test-db.js';
+
+/** Fast stand-in for argon2 in tests. */
+const plainHasher: PasswordHasher = { hash: async (p) => `plain:${p}`, verify: async (h, p) => h === `plain:${p}` };
+const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+const jwtCfg = { privateKeyPath: '', issuer: 'test-issuer', audience: 'test-aud', accessTtlS: 900 };
+const LENORA = 'data/feeds/feed_lenora_gs_uk';
+const csv = readFileSync(`${LENORA}/products.csv`);
+
+let app: FastifyInstance;
+let pool: pg.Pool;
+let queue: RunQueue;
+
+beforeAll(async () => {
+  pool = await freshTestDatabase();
+  const tokens = new TokenService(privateKey, jwtCfg);
+  const auth = new AuthService(new PgUsersRepository(pool), new PgRefreshTokensRepository(pool), plainHasher, tokens, {
+    refresh: { rememberDays: 30, sessionHours: 12 },
+    login: { maxFailures: 3, lockMinutes: 15 },
+  });
+  const repo = new PgFeedsRepository(pool);
+  const cache = new ImportRowsCache(repo);
+  queue = new RunQueue(repo, inlineRunner, cache, { info: () => undefined, error: () => undefined });
+  const feeds = new FeedsService(repo, queue, cache);
+  app = await buildApp({ auth, tokens, feeds, logLevel: 'silent' });
+}, 60_000);
+afterAll(async () => {
+  await app?.close();
+  await pool?.end();
+});
+
+type Headers = Record<string, string>;
+const bearer = (t?: string): Headers => (t ? { authorization: `Bearer ${t}` } : {});
+const post = (url: string, payload?: object, t?: string) => app.inject({ method: 'POST', url, payload: payload ?? {}, headers: bearer(t) });
+const get = (url: string, t?: string) => app.inject({ method: 'GET', url, headers: bearer(t) });
+const signup = async (email: string, company = 'Acme') =>
+  (await post('/auth/signup', { name: 'Test User', email, company, password: 'Secret123' })).json() as { user: { id: string }; session: { accessToken: string; refreshToken: string } };
+
+describe('auth', () => {
+  let session: { accessToken: string; refreshToken: string };
+
+  it('signs up, normalising the email, and returns a session', async () => {
+    const res = await post('/auth/signup', { name: 'Ada Lovelace', email: 'Ada@Example.com ', company: 'Lenora Diamonds', password: 'Secret123' });
+    expect(res.statusCode).toBe(201);
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(res.json().user).toMatchObject({ name: 'Ada Lovelace', email: 'ada@example.com', company: 'Lenora Diamonds' });
+    session = res.json().session;
+  });
+
+  it('issues RS256 tokens with the claims the gateway checks', () => {
+    expect(decodeProtectedHeader(session.accessToken).alg).toBe('RS256');
+    const claims = decodeJwt(session.accessToken);
+    expect(claims).toMatchObject({ iss: 'test-issuer', aud: 'test-aud', scope: 'portal feeds:read' });
+    expect(claims.exp! - claims.iat!).toBe(900);
+  });
+
+  it('rejects a duplicate email, weak passwords and unknown fields', async () => {
+    expect((await post('/auth/signup', { name: 'A', email: 'ada@example.com', company: 'X', password: 'Secret123' })).statusCode).toBe(409);
+    const weak = await post('/auth/signup', { name: 'A', email: 'b@example.com', company: 'X', password: 'short' });
+    expect(weak.statusCode).toBe(422);
+    expect((await post('/auth/signup', { name: 'A', email: 'c@example.com', company: 'X', password: 'Secret123', extra: 1 })).statusCode).toBe(400);
+  });
+
+  it('logs in with the right password only, with one generic message', async () => {
+    expect((await post('/auth/login', { email: 'ADA@example.com', password: 'Secret123', remember: true })).statusCode).toBe(200);
+    const wrong = await post('/auth/login', { email: 'ada@example.com', password: 'nope' });
+    const unknown = await post('/auth/login', { email: 'who@example.com', password: 'nope' });
+    expect([wrong.statusCode, unknown.statusCode]).toEqual([401, 401]);
+    expect(wrong.json().message).toBe(unknown.json().message);
+  });
+
+  it('returns the user from /auth/me with a valid token only', async () => {
+    expect((await get('/auth/me', session.accessToken)).json().user.email).toBe('ada@example.com');
+    expect((await get('/auth/me')).statusCode).toBe(401);
+    const foreign = new TokenService(generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey, jwtCfg);
+    expect((await get('/auth/me', await foreign.issueAccessToken('x'))).statusCode).toBe(401);
+  });
+
+  it('rotates refresh tokens and revokes the family when an old one is replayed', async () => {
+    const first = await post('/auth/refresh', { refreshToken: session.refreshToken });
+    expect(first.statusCode).toBe(200);
+    const rotated = first.json().session;
+    await pool.query("UPDATE refresh_tokens SET used_at = now() - interval '1 minute' WHERE used_at IS NOT NULL");
+    expect((await post('/auth/refresh', { refreshToken: session.refreshToken })).statusCode).toBe(401);
+    expect((await post('/auth/refresh', { refreshToken: rotated.refreshToken })).statusCode).toBe(401);
+  });
+
+  it('logout revokes the session; repeated failures lock the account', async () => {
+    const login = (await post('/auth/login', { email: 'ada@example.com', password: 'Secret123' })).json();
+    expect((await post('/auth/logout', { refreshToken: login.session.refreshToken })).statusCode).toBe(204);
+    expect((await post('/auth/refresh', { refreshToken: login.session.refreshToken })).statusCode).toBe(401);
+    await signup('lock@example.com');
+    for (let i = 0; i < 3; i++) await post('/auth/login', { email: 'lock@example.com', password: 'bad' });
+    expect((await post('/auth/login', { email: 'lock@example.com', password: 'Secret123' })).statusCode).toBe(429);
+  });
+});
+
+describe('workspaces, feeds, rules and export', () => {
+  let owner: string;
+  let workspaceId: string;
+  let feedId: string;
+
+  it('lists and creates workspaces', async () => {
+    const s = await signup('owner@example.com', 'Lenora Diamonds');
+    owner = s.session.accessToken;
+    const list = (await get('/workspaces', owner)).json();
+    expect(list).toEqual([expect.objectContaining({ name: 'Lenora Diamonds', role: 'client_admin' })]);
+    workspaceId = list[0].id;
+    expect((await post('/workspaces', { name: 'Second Shop' }, owner)).statusCode).toBe(201);
+    expect((await get('/workspaces', owner)).json()).toHaveLength(2);
+  });
+
+  it('creates a feed and imports a CSV, which queues a background run', async () => {
+    const created = await post(`/workspaces/${workspaceId}/feeds`, { name: 'Google Shopping · UK', channel: 'google_shopping', country: 'gb' }, owner);
+    expect(created.statusCode).toBe(201);
+    feedId = created.json().id;
+    expect(created.json()).toMatchObject({ country: 'GB', source: null, canEdit: true });
+    expect((await get(`/feeds/${feedId}/audit`, owner)).json().code).toBe('NO_RUN');
+
+    const upload = await app.inject({ method: 'PUT', url: `/feeds/${feedId}/source?filename=lenora.csv`, payload: csv, headers: { ...bearer(owner), 'content-type': 'text/csv' } });
+    expect(upload.statusCode).toBe(201);
+    expect(upload.json().source).toMatchObject({ rowCount: 1794, filename: 'lenora.csv' });
+    expect(upload.json().source.columns).toContain('item_group_id');
+    expect(upload.json().sample).toHaveLength(10);
+    expect(upload.json().run.status).toBe('queued');
+    await queue.drained();
+    const runs = (await get(`/feeds/${feedId}/runs`, owner)).json();
+    expect(runs[0]).toMatchObject({ status: 'done', trigger: 'import', ruleVersion: null });
+    expect((await get(`/runs/${runs[0].id}`, owner)).json().counts.rows).toBe(1794);
+    const audit = (await get(`/feeds/${feedId}/audit`, owner)).json();
+    expect(audit.rules_applied).toEqual([]);
+    expect(audit.before_rules.totals.products).toBe(1794);
+    expect(audit.source_file).toMatchObject({ filename: 'lenora.csv', rows: 1794 });
+    expect(audit.newer_run).toBeNull();
+    expect(runs[0].counts).toMatchObject({ rows: 1794, errors: audit.after_rules.totals.with_errors, warnings: audit.after_rules.totals.warnings_only });
+  });
+
+  it('rejects a CSV without an id column', async () => {
+    const bad = await app.inject({ method: 'PUT', url: `/feeds/${feedId}/source`, payload: 'title,price\nRing,10 GBP\n', headers: { ...bearer(owner), 'content-type': 'text/csv' } });
+    expect(bad.statusCode).toBe(422);
+    expect(bad.json().message).toContain('"id"');
+  });
+
+  it('reads a semicolon, Windows-1252 file with Excel quirks and reports what to check', async () => {
+    const other = (await post(`/workspaces/${workspaceId}/feeds`, { name: 'Messy', channel: 'google_shopping', country: 'GB' }, owner)).json().id;
+    const text = 'g:ID;Title;Price;;\r\n1;Bague \u00e9l\u00e9gante;\u00a35;;\r\n2;Ring;1,50;;;extra\r\n';
+    const bytes = Buffer.from(text, 'latin1');
+    const res = await app.inject({ method: 'PUT', url: `/feeds/${other}/source?filename=messy.csv`, payload: bytes, headers: { ...bearer(owner), 'content-type': 'text/csv' } });
+    expect(res.statusCode).toBe(201);
+    const body = res.json();
+    expect(body.source.columns).toEqual(['id', 'title', 'price']);
+    expect(body.sample[0]).toEqual({ id: '1', title: 'Bague \u00e9l\u00e9gante', price: '\u00a35' });
+    expect(body.file).toMatchObject({ encoding: 'windows-1252', delimiter: ';' });
+    const warnings = body.file.warnings.join(' | ');
+    expect(warnings).toMatch(/1 row had more values/);
+    expect(warnings).toMatch(/Windows/);
+    expect(warnings).toMatch(/No column for .*description/);
+    await queue.drained();
+  });
+
+
+
+
+
+  it('lets viewers read but not change, and hides feeds from non-members', async () => {
+    const viewer = await signup('viewer@example.com', 'Viewer Co');
+    await pool.query("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ($1, $2, 'viewer')", [workspaceId, viewer.user.id]);
+    const v = viewer.session.accessToken;
+    expect((await get(`/feeds/${feedId}/audit`, v)).statusCode).toBe(200);
+    expect((await get(`/feeds/${feedId}`, v)).json()).toMatchObject({ canEdit: false });
+    expect((await app.inject({ method: 'PUT', url: `/feeds/${feedId}/source`, payload: 'id\n1', headers: { ...bearer(v), 'content-type': 'text/csv' } })).statusCode).toBe(403);
+    expect((await post(`/workspaces/${workspaceId}/feeds`, { name: 'X', channel: 'custom', country: 'GB' }, v)).statusCode).toBe(403);
+
+    const stranger = (await signup('stranger@example.com', 'Other')).session.accessToken;
+    expect((await get(`/feeds/${feedId}/audit`, stranger)).statusCode).toBe(404);
+    expect((await get(`/workspaces/${workspaceId}/feeds`, stranger)).statusCode).toBe(404);
+    expect((await get(`/feeds/${feedId}/audit`)).statusCode).toBe(401);
+  });
+});

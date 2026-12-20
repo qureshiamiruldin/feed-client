@@ -1,0 +1,38 @@
+Loaded 1794 rows, 38 fields
+
+AUDIT (before rules)
+  error    1609  shipping_weight has no unit   e.g. ('SHETR0012_W', '3.75')
+  error     185  item_group_id is empty   e.g. ('srgsol0151', '')
+  error     183  extra images include the shop logo   e.g. ('srgsol0151', 'https://www.lenoradiamonds.co.uk/catalog/view/theme/default/img/home/Lenora_Logo')
+  error     153  gender is empty   e.g. ('srgsol0151', '')
+  error       3  id shorter than 4 characters   e.g. ('g', 'g')
+  warning  1524  custom_label_5 filled (not a Google field)   e.g. ('SHETR0012_W', 'H-I')
+  warning   302  variant link has no mtl= parameter   e.g. ('SRGHAL0107_W', 'https://www.lenoradiamonds.co.uk/product/elegant-double-halo-high-setting-round-')
+  warning   250  description contains 'Engagment'   e.g. ('SRGHAL0107_W', 'Elegant Double Halo High Setting Round Side Stone Diamond Halo Engagment Ring cr')
+  warning   248  title contains 'Engagment'   e.g. ('SRGHAL0107_W', 'Elegant Double Halo High Setting Round Side Stone Diamond Halo Engagment Ring in')
+  warning   181  google_product_category is empty   e.g. ('srgsol0151', '')
+  warning   181  product_type is empty   e.g. ('srgsol0151', '')
+
+RULES (rows changed)
+   1. Metal label                      1609
+   2. Broken id                        3
+   3. Second-source rows               185
+   4. Spelling in title                248
+  4.1. Spelling in description          250
+   5. Wrong metal in title             1049
+   6. No metal in title                166
+   7. Same value two ways (label 2)    2
+  7.1. Same value two ways (label 4)    3
+   8. Variant link                     302
+   9. Logo in extra images             183
+  10. Missing gender (default assumed: female) 153
+  11. Weight unit (grams assumed)      1609
+  12. No identifiers                   1609
+  13. Invalid fields + helpers         1794
+
+AUDIT (after rules)
+  warning   181  product_type is empty
+  warning     4  google_product_category is empty
+
+Idempotent (second run changes nothing): True
+Source unchanged: True

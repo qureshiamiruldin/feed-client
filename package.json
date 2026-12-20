@@ -1,0 +1,37 @@
+{
+  "name": "portal-backend",
+  "version": "0.1.0",
+  "description": "Portal backend: login service (JWT issuer for the API gateway) and feed read API",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "engines": {
+    "node": ">=24.13.1"
+  },
+  "scripts": {
+    "dev": "tsx watch src/main.ts",
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/main.js",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "db:create": "tsx scripts/create-database.ts",
+    "migrate": "tsx src/infrastructure/database/migrate.cli.ts",
+    "seed:dev": "tsx scripts/seed-dev.ts",
+    "gateway:register": "tsx scripts/register-gateway-routes.ts"
+  },
+  "dependencies": {
+    "@fastify/compress": "^9.4.2",
+    "@node-rs/argon2": "^2.2.2",
+    "fastify": "^5.12.9",
+    "jose": "^6.3.1",
+    "pg": "^8.23.1",
+    "typebox": "^1.4.9"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "@types/pg": "^8.23.1",
+    "tsx": "^4.23.16",
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.2"
+  }
+}
