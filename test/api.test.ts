@@ -179,6 +179,44 @@ describe('workspaces, feeds, rules and export', () => {
     await queue.drained();
   });
 
+  it('matches a client file\'s own column names, audits with them, and lets the mapping be changed', async () => {
+    const fid = (await post(`/workspaces/${workspaceId}/feeds`, { name: 'Client names', channel: 'google_shopping', country: 'GB' }, owner)).json().id;
+    const text = 'SKU,Product Name,Long Description,Product URL,Main Image,RRP,Stock Status,Manufacturer,Notes\n'
+      + 'A1,Gold ring,A ring,https://s.example/a1,https://s.example/a1.jpg,10 GBP,in stock,Acme,x\n'
+      + 'A2,Silver ring,A ring,https://s.example/a2,https://s.example/a2.jpg,12 GBP,in stock,Acme,y\n';
+    const up = await app.inject({ method: 'PUT', url: `/feeds/${fid}/source?filename=client.csv`, payload: text, headers: { ...bearer(owner), 'content-type': 'text/csv' } });
+    expect(up.statusCode).toBe(201);
+    const body = up.json();
+    expect(body.mapping.map).toEqual({ sku: 'id', product_name: 'title', long_description: 'description', product_url: 'link', main_image: 'image_link', rrp: 'price', stock_status: 'availability', manufacturer: 'brand' });
+    expect(body.mapping.missingRequired).toEqual([]);
+    expect(body.source.columns).toEqual(['id', 'title', 'description', 'link', 'image_link', 'price', 'availability', 'brand', 'notes']);
+    expect(body.source.fileColumns[0]).toBe('sku');
+    expect(body.file.warnings.join(' ')).toMatch(/^No column for google_product_category, product_type\./);
+    await queue.drained();
+    const audit = (await get(`/feeds/${fid}/audit`, owner)).json();
+    expect(audit.after_rules.totals.with_errors).toBe(0);
+    expect((await get(`/feeds/${fid}/products/A1`, owner)).json().before.title).toBe('Gold ring');
+
+    const view = (await get(`/feeds/${fid}/mapping`, owner)).json();
+    expect(view.columns.find((c: { name: string }) => c.name === 'rrp')).toMatchObject({ field: 'price', suggested: 'price', samples: ['10 GBP', '12 GBP'], filled: 2 });
+    expect(view.columns.find((c: { name: string }) => c.name === 'notes').field).toBeNull();
+
+    const put = (map: object) => app.inject({ method: 'PUT', url: `/feeds/${fid}/mapping`, payload: { map }, headers: bearer(owner) });
+    expect((await put({ ...body.mapping.map, notes: 'title' })).json().message).toMatch(/both mapped to title/);
+    expect((await put({ product_name: 'title' })).json().message).toMatch(/product id/);
+    const saved = await put({ ...body.mapping.map, product_name: '', notes: 'title' });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json().run.status).toBe('queued');
+    await queue.drained();
+    expect((await get(`/feeds/${fid}/products/A1`, owner)).json().after.title).toBe('x');
+
+    // The next upload keeps the saved mapping.
+    const again = await app.inject({ method: 'PUT', url: `/feeds/${fid}/source`, payload: text, headers: { ...bearer(owner), 'content-type': 'text/csv' } });
+    expect(again.json().mapping.map.notes).toBe('title');
+    expect(again.json().mapping.added).toEqual([]);
+    await queue.drained();
+  });
+
   it('validates draft rules', async () => {
     const res = await put(`/feeds/${feedId}/rules/draft`, { rules: [{ name: '', order: 1, condition: { field: 'title', op: 'nope' }, actions: [] }], lookups: {} }, owner);
     expect(res.statusCode).toBe(422);

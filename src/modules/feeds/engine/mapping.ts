@@ -181,3 +181,28 @@ export function missingRequired(columns: string[], map: ColumnMap): GoogleField[
   const have = new Set(mappedColumns(columns, map));
   return GOOGLE_FIELDS.filter((f) => f.required && !have.has(f.field));
 }
+
+/**
+ * The mapping to use for a newly uploaded file: the saved one (for columns the file still has),
+ * plus suggestions for columns and fields it does not cover yet.
+ */
+export function mergeMapping(saved: ColumnMap, columns: string[], sampleRows: Row[] = []): { map: ColumnMap; added: MappingSuggestion[] } {
+  const map: ColumnMap = {};
+  for (const [c, f] of Object.entries(saved)) if (columns.includes(c) && f) map[c] = f;
+  const taken = new Set([...Object.values(map), ...columns.filter((c) => FIELD_NAMES.has(c) && !map[c])]);
+  const added: MappingSuggestion[] = [];
+  for (const s of suggestMapping(columns, sampleRows)) {
+    if (s.match === 'exact' || map[s.column] || taken.has(s.field)) continue;
+    map[s.column] = s.field;
+    taken.add(s.field);
+    added.push(s);
+  }
+  return { map, added };
+}
+
+/** The column that will become id under this mapping, if any. */
+export function idColumnOf(columns: string[], map: ColumnMap): string | null {
+  const mapped = Object.entries(map).find(([c, f]) => norm(f) === 'id' && columns.includes(c));
+  if (mapped) return mapped[0];
+  return columns.includes('id') && !map['id'] ? 'id' : null;
+}

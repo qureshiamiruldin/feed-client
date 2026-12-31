@@ -7,8 +7,8 @@ import type {
 } from '../application/ports.js';
 
 const FEED_COLS = `f.id, f.workspace_id, f.name, f.channel, f.country, f.export_token, f.checks, f.draft_rules,
-  f.draft_lookups, f.draft_updated_at, f.created_at`;
-const RUN_COLS = 'id, feed_id, import_id, rule_version, status, trigger, created_at, started_at, finished_at, error, counts';
+  f.draft_lookups, f.draft_updated_at, f.column_map, f.created_at`;
+const RUN_COLS = 'id, feed_id, import_id, rule_version, status, trigger, created_at, started_at, finished_at, error, counts, column_map';
 const IMPORT_COLS = 'id, feed_id, filename, columns, row_count, size_bytes, created_at';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -16,11 +16,12 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const feed = (r: any): FeedRecord => ({
   id: r.id, workspaceId: r.workspace_id, name: r.name, channel: r.channel, country: r.country, exportToken: r.export_token,
   checks: r.checks as Check[], draftRules: r.draft_rules as Rule[], draftLookups: r.draft_lookups as Lookups,
-  draftUpdatedAt: r.draft_updated_at, createdAt: r.created_at,
+  draftUpdatedAt: r.draft_updated_at, columnMap: (r.column_map ?? {}) as Record<string, string>, createdAt: r.created_at,
 });
 const run = (r: any): RunRecord => ({
   id: r.id, feedId: r.feed_id, importId: r.import_id, ruleVersion: r.rule_version, status: r.status, trigger: r.trigger,
   createdAt: r.created_at, startedAt: r.started_at, finishedAt: r.finished_at, error: r.error, counts: r.counts as RunCounts | null,
+  columnMap: (r.column_map ?? {}) as Record<string, string>,
 });
 const imp = (r: any): ImportRecord => ({
   id: r.id, feedId: r.feed_id, filename: r.filename, columns: r.columns, rowCount: r.row_count, sizeBytes: r.size_bytes, createdAt: r.created_at,
@@ -89,6 +90,10 @@ export class PgFeedsRepository implements FeedsRepository {
       [feedId, JSON.stringify(rules), JSON.stringify(lookups)]);
   }
 
+  async saveColumnMap(feedId: string, map: Record<string, string>) {
+    await this.db.query('UPDATE feeds SET column_map = $2 WHERE id = $1', [feedId, JSON.stringify(map)]);
+  }
+
   async insertImport(i: { feedId: string; filename: string | null; columns: string[]; rows: Row[]; sizeBytes: number; createdBy: string }) {
     return inTransaction(this.db, async (tx) => {
       const { rows } = await tx.query(
@@ -146,8 +151,8 @@ export class PgFeedsRepository implements FeedsRepository {
 
   async createRun(r: { feedId: string; importId: string; ruleVersion: number | null; trigger: RunTrigger; createdBy: string | null }) {
     const { rows } = await this.db.query(
-      `INSERT INTO runs (feed_id, import_id, rule_version, status, trigger, created_by)
-       VALUES ($1, $2, $3, 'queued', $4, $5) RETURNING ${RUN_COLS}`,
+      `INSERT INTO runs (feed_id, import_id, rule_version, status, trigger, created_by, column_map)
+       VALUES ($1, $2, $3, 'queued', $4, $5, (SELECT column_map FROM feeds WHERE id = $1)) RETURNING ${RUN_COLS}`,
       [r.feedId, r.importId, r.ruleVersion, r.trigger, r.createdBy]);
     return run(rows[0]);
   }

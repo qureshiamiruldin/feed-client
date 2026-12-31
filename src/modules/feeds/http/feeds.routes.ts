@@ -39,6 +39,9 @@ const PreviewBody = validator(
     { additionalProperties: false },
   ),
 );
+const MappingBody = validator(
+  Type.Object({ map: Type.Record(Type.String({ maxLength: 200 }), Type.String({ maxLength: 100 }), { maxProperties: 300 }) }, { additionalProperties: false }),
+);
 const PublishBody = validator(Type.Object({ note: Type.Optional(Type.String({ maxLength: 500 })) }, { additionalProperties: false }));
 
 const UPLOAD_LIMIT = 10 * 1024 * 1024; // same as the gateway's maximum BODY_LIMIT_BYTES
@@ -99,6 +102,16 @@ export function registerFeedRoutes(app: FastifyInstance, feeds: FeedsService, ru
     const { userId } = await authenticate(req, 'feeds:read');
     const { feedId, productId } = ProductParams.parse(req.params);
     return feeds.getProduct(feedId, productId, userId);
+  });
+
+  // ---- column mapping ----
+  app.get('/feeds/:feedId/mapping', async (req) => {
+    const { userId } = await authenticate(req, 'feeds:read');
+    return feeds.getMapping(FeedParams.parse(req.params).feedId, userId);
+  });
+  app.put('/feeds/:feedId/mapping', async (req) => {
+    const { userId } = await authenticate(req, 'feeds:read');
+    return feeds.saveMapping(FeedParams.parse(req.params).feedId, userId, MappingBody.parse(req.body));
   });
 
   // ---- rules ----

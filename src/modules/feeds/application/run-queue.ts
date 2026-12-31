@@ -1,22 +1,27 @@
+import { applyMapping, type ColumnMap } from '../engine/mapping.js';
 import type { EngineRunner } from '../engine/runner.js';
 import type { Row } from '../engine/types.js';
 import type { FeedsRepository, RunRecord, RunTrigger } from './ports.js';
 
 const RUN_TIMEOUT_MS = 120_000;
 
-/** Small LRU of parsed import rows; imports never change, so this is always safe. */
+/**
+ * Small LRU of import rows with a column mapping applied. Imports never change and the key
+ * includes the mapping, so this is always safe.
+ */
 export class ImportRowsCache {
   private readonly map = new Map<string, Promise<Row[]>>();
   constructor(private readonly repo: FeedsRepository, private readonly max = 4) {}
-  get(importId: string): Promise<Row[]> {
-    let rows = this.map.get(importId);
+  get(importId: string, columnMap: ColumnMap = {}): Promise<Row[]> {
+    const key = `${importId}\u0000${JSON.stringify(columnMap)}`;
+    let rows = this.map.get(key);
     if (rows) {
-      this.map.delete(importId);
+      this.map.delete(key);
     } else {
-      rows = this.repo.importRows(importId);
-      rows.catch(() => this.map.delete(importId));
+      rows = this.repo.importRows(importId).then((r) => applyMapping(r, columnMap));
+      rows.catch(() => this.map.delete(key));
     }
-    this.map.set(importId, rows);
+    this.map.set(key, rows);
     while (this.map.size > this.max) this.map.delete(this.map.keys().next().value!);
     return rows;
   }
@@ -80,7 +85,7 @@ export class RunQueue {
       const started = Date.now();
       try {
         const [rows, version, feed] = await Promise.all([
-          this.rowsCache.get(run.importId),
+          this.rowsCache.get(run.importId, run.columnMap),
           run.ruleVersion ? this.repo.getVersion(run.feedId, run.ruleVersion) : Promise.resolve(null),
           this.repo.findById(run.feedId),
         ]);

@@ -43,6 +43,8 @@ const ROUTES: RouteSpec[] = [
   feed('rules-get', 'GET', '/feeds/{feedId}/rules', [pathParam('feedId')]),
   feed('rules-draft-save', 'PUT', '/feeds/{feedId}/rules/draft', [pathParam('feedId')]),
   feed('rules-draft-discard', 'POST', '/feeds/{feedId}/rules/draft/discard', [pathParam('feedId')]),
+  feed('feed-mapping-get', 'GET', '/feeds/{feedId}/mapping', [pathParam('feedId')]),
+  feed('feed-mapping-save', 'PUT', '/feeds/{feedId}/mapping', [pathParam('feedId')]),
   feed('rules-preview', 'POST', '/feeds/{feedId}/rules/preview', [pathParam('feedId')]),
   feed('rules-suggestions', 'POST', '/feeds/{feedId}/rules/suggestions', [pathParam('feedId')]),
   feed('rules-publish', 'POST', '/feeds/{feedId}/rules/publish', [pathParam('feedId')]),

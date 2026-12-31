@@ -70,7 +70,9 @@ describe('parseUpload', () => {
   it('rejects files it cannot read reliably, with a reason', () => {
     expect(problems('')).toMatch(/empty/);
     expect(problems('id,title\n')).toMatch(/no products/);
-    expect(problems('sku,title\n1,a')).toMatch(/"id" is required \(found: sku, title\)/);
+    expect(problems('sku,title\n1,a')).toMatch(/product id column is required.*\(found: sku, title\)/);
+    const viaSku = parseUpload(enc('sku,title\nA1,a\nA1,b\n,c'), { ...LIMITS, idColumn: (c) => (c.includes('sku') ? 'sku' : null) });
+    expect(viaSku.warnings.join(' ')).toMatch(/1 product has no id.*1 product reuses an id/);
     expect(problems('id,title,id\n1,a,2')).toMatch(/appear twice: id/);
     expect(problems('id,title\n1,"never closed\n2,b')).toMatch(/never closed/);
     expect(problems(Uint8Array.from([0x50, 0x4b, 0x03, 0x04, 1, 2]))).toMatch(/Excel \(\.xlsx\)/);

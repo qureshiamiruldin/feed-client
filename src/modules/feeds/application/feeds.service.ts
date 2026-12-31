@@ -2,6 +2,10 @@ import { randomBytes } from 'node:crypto';
 import { AppError } from '../../../common/errors.js';
 import { parseUpload, UploadProblem, type ParsedUpload } from '../engine/upload.js';
 import { DEFAULT_GOOGLE_CHECKS } from '../engine/defaults.js';
+import {
+  GOOGLE_FIELDS, idColumnOf, mappedColumns, mergeMapping, missingRequired, suggestMapping, validateMapping, type ColumnMap,
+} from '../engine/mapping.js';
+import { norm } from '../engine/text.js';
 import { get } from '../engine/text.js';
 import type { Row } from '../engine/types.js';
 import { toGoogleXml } from '../engine/xml.js';
@@ -26,7 +30,10 @@ export const runView = (r: RunRecord) => ({
   id: r.id, status: r.status, trigger: r.trigger, ruleVersion: r.ruleVersion, createdAt: r.createdAt,
   startedAt: r.startedAt, finishedAt: r.finishedAt, error: r.error, counts: r.counts,
 });
-const importView = (i: ImportRecord) => ({ id: i.id, filename: i.filename, columns: i.columns, rowCount: i.rowCount, sizeBytes: i.sizeBytes, createdAt: i.createdAt });
+/** columns: as the rules and checks see them (after the column mapping); fileColumns: as in the file. */
+const importView = (i: ImportRecord, map: ColumnMap = {}) => ({
+  id: i.id, filename: i.filename, columns: mappedColumns(i.columns, map), fileColumns: i.columns, rowCount: i.rowCount, sizeBytes: i.sizeBytes, createdAt: i.createdAt,
+});
 
 export class FeedsService {
   private readonly products = new Map<string, Promise<{ list: ProductView[]; byId: Map<string, ProductView> }>>();
@@ -95,7 +102,7 @@ export class FeedsService {
     return {
       id: f.id, workspaceId: f.workspaceId, name: f.name, channel: f.channel, country: f.country, createdAt: f.createdAt,
       role, canEdit: canEdit(role),
-      source: imp ? importView(imp) : null,
+      source: imp ? importView(imp, f.columnMap) : null,
       lastRun: runs[0] ? runView(runs[0]) : null,
       publishedVersion: version?.version ?? null,
       // Secret URL for Merchant Center; only editors see it.
@@ -125,22 +132,75 @@ export class FeedsService {
     const { feed } = await this.access(feedId, userId, true);
     let parsed: ParsedUpload;
     try {
-      parsed = parseUpload(bytes, { maxRows: MAX_ROWS, maxColumns: MAX_COLUMNS });
+      parsed = parseUpload(bytes, { maxRows: MAX_ROWS, maxColumns: MAX_COLUMNS, idColumn: (cols) => idColumnOf(cols, mergeMapping(feed.columnMap, cols).map) });
     } catch (e) {
       if (e instanceof UploadProblem) throw AppError.unprocessable(e.message, e.problems.map((message) => ({ path: '/file', message })));
       throw e;
     }
     const { columns, rows } = parsed;
-    parsed.warnings.push(...(await this.missingFieldWarnings(feed, columns)));
+    // Match the file's own column names to Google fields: keep the saved mapping, add clear matches.
+    const { map, added } = mergeMapping(feed.columnMap, columns, rows.slice(0, 50));
+    if (JSON.stringify(map) !== JSON.stringify(feed.columnMap)) await this.repo.saveColumnMap(feed.id, map);
+    parsed.warnings.push(...(await this.missingFieldWarnings(feed, mappedColumns(columns, map))));
 
     const imp = await this.repo.insertImport({ feedId: feed.id, filename: filename?.slice(0, 200) ?? null, columns, rows, sizeBytes: bytes.length, createdBy: userId });
     const run = await this.queue.enqueue(feed.id, 'import', userId);
     return {
-      source: importView(imp),
+      source: importView(imp, map),
+      mapping: { map, added: added.map((a) => ({ column: a.column, field: a.field })), missingRequired: missingRequired(columns, map).map((f) => f.field) },
       sample: rows.slice(0, 10),
       run: run ? runView(run) : null,
       file: { encoding: parsed.encoding, delimiter: parsed.delimiter, warnings: parsed.warnings },
     };
+  }
+
+  // ---- column mapping ----
+
+  async getMapping(feedId: string, userId: string) {
+    const { feed, role } = await this.access(feedId, userId);
+    return this.mappingView(feed, role);
+  }
+
+  private async mappingView(feed: FeedRecord, role: Role) {
+    const imp = await this.repo.latestImport(feed.id);
+    const fields = GOOGLE_FIELDS.map(({ field, label, required }) => ({ field, label, required }));
+    if (!imp) return { hasSource: false, filename: null, columns: [], fields, missingRequired: [], canEdit: canEdit(role) };
+    const rows = await this.rowsCache.get(imp.id);
+    const suggested = new Map(suggestMapping(imp.columns, rows.slice(0, 50)).map((s) => [s.column, s]));
+    const columns = imp.columns.map((name) => {
+      const samples = [...new Set(rows.map((r) => get(r, name).trim()).filter(Boolean))].slice(0, 3);
+      const s = suggested.get(name);
+      return {
+        name,
+        samples: samples.map((v) => (v.length > 80 ? `${v.slice(0, 79)}…` : v)),
+        filled: rows.filter((r) => get(r, name).trim() !== '').length,
+        field: feed.columnMap[name] ?? (GOOGLE_FIELDS.some((f) => f.field === name) ? name : null),
+        suggested: s && s.match !== 'exact' ? s.field : null,
+      };
+    });
+    return {
+      hasSource: true, filename: imp.filename, rowCount: imp.rowCount, columns, fields,
+      missingRequired: missingRequired(imp.columns, feed.columnMap).map((f) => f.field), canEdit: canEdit(role),
+    };
+  }
+
+  /** Saves the mapping and runs the audit again with it. Columns mapped to nothing are left as they are. */
+  async saveMapping(feedId: string, userId: string, body: { map: Record<string, string> }) {
+    const { feed, role } = await this.access(feedId, userId, true);
+    const imp = await this.repo.latestImport(feed.id);
+    if (!imp) throw new AppError(409, 'NO_DATA', 'Upload the feed file first.');
+    const map: ColumnMap = {};
+    for (const [c, f] of Object.entries(body.map)) {
+      const field = norm(f ?? '');
+      if (field && field !== c) map[c] = field;
+    }
+    const problems = validateMapping(map, imp.columns);
+    if (!idColumnOf(imp.columns, map)) problems.push({ field: 'id', message: 'Choose the column that holds the product id.' });
+    if (problems.length) throw AppError.unprocessable(problems[0]!.message, problems.map((p) => ({ path: p.column ? `/map/${p.column}` : '/map', message: p.message })));
+    await this.repo.saveColumnMap(feed.id, map);
+    const updated = { ...feed, columnMap: map };
+    const run = await this.queue.enqueue(feed.id, 'manual', userId);
+    return { ...(await this.mappingView(updated, role)), run: run ? runView(run) : null };
   }
 
   // ---- runs ----
@@ -203,7 +263,7 @@ export class FeedsService {
     let entry = this.products.get(run.id);
     if (!entry) {
       entry = (async () => {
-        const [source, output] = await Promise.all([this.rowsCache.get(run.importId), this.repo.runOutput(run.id)]);
+        const [source, output] = await Promise.all([this.rowsCache.get(run.importId, run.columnMap), this.repo.runOutput(run.id)]);
         if (!output) throw new AppError(404, 'NO_RUN', 'No results yet.');
         const list = output.rows.map((after, i) => ({ id: get(after, 'id'), before: pick(source[output.sourceIndex[i]!] ?? {}), after: pick(after) }));
         const byId = new Map<string, ProductView>();

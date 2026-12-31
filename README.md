@@ -56,11 +56,14 @@ Viewers can read; every other role can edit (403 `FORBIDDEN` otherwise).
 | `GET/POST /workspaces` | Workspaces the user belongs to (with role); create one (you become `client_admin`). |
 | `GET/POST /workspaces/{id}/feeds` | Feeds in a workspace, with source file, last run, published version; create a feed. |
 | `GET /feeds/{feedId}` | One feed. |
-| `PUT /feeds/{feedId}/source?filename=` | Body is the raw CSV/TSV (`text/csv`, up to 10 MB, 100k rows, needs an `id` column). Stores it and queues a run. Returns columns and 10 sample rows. |
+| `PUT /feeds/{feedId}/source?filename=` | Body is the raw CSV/TSV (`text/csv`, up to 10 MB, 100k rows, needs an id column, named `id` or mapped, e.g. `sku`). Stores it, matches its column names to Google fields (keeping the saved mapping) and queues a run. Returns columns, 10 sample rows and the mapping. |
+| `GET /feeds/{feedId}/mapping` | Each file column with example values, the Google field it is used as and the suggested one; required fields still missing. |
+| `PUT /feeds/{feedId}/mapping` | `{ map: { <file column>: <google field> } }`. Saves the mapping and re-runs the audit. Uploaded rows are never changed; runs apply the mapping and record which one they used. |
 | `GET/POST /feeds/{feedId}/runs`, `GET /runs/{runId}` | Run history; start a run (202). |
 | `GET /feeds/{feedId}/audit`, `/products[/{id}]` | Results of the latest finished run (404 `NO_RUN` before the first). |
 | `GET /feeds/{feedId}/rules` | Draft, live version, whether the draft differs. |
 | `PUT /feeds/{feedId}/rules/draft`, `POST .../draft/discard` | Save the draft (validated); throw it away. |
+| `POST /feeds/{feedId}/rules/suggestions` | Rules proposed from the audit for the rules sent (saved or not), each tested to fix products and break none; checks with no safe fix. |
 | `POST /feeds/{feedId}/rules/preview` | Runs unsaved rules on the latest file: per-rule counts and warnings, totals after, before/after samples for one rule. |
 | `POST /feeds/{feedId}/rules/publish` `{note?}` | Publishes the draft as the next version and queues a run (409 if nothing changed). |
 | `GET /feeds/{feedId}/rules/versions`, `POST .../versions/{n}/restore` | History; copy a version into the draft. |

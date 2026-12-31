@@ -18,6 +18,8 @@ export interface FeedRecord {
   draftRules: Rule[];
   draftLookups: Lookups;
   draftUpdatedAt: Date | null;
+  /** File column -> Google field, applied when the feed runs. */
+  columnMap: Record<string, string>;
   createdAt: Date;
 }
 
@@ -29,6 +31,8 @@ export interface RunCounts { rows: number; errors: number; warnings: number; cle
 export interface RunRecord {
   id: string; feedId: string; importId: string; ruleVersion: number | null; status: RunStatus; trigger: RunTrigger;
   createdAt: Date; startedAt: Date | null; finishedAt: Date | null; error: string | null; counts: RunCounts | null;
+  /** The column mapping the run used (copied from the feed when queued). */
+  columnMap: Record<string, string>;
 }
 
 export interface RuleVersionRecord {
@@ -48,6 +52,7 @@ export interface FeedsRepository {
   findByExportToken(token: string): Promise<FeedRecord | null>;
   findById(feedId: string): Promise<FeedRecord | null>;
   saveDraft(feedId: string, rules: Rule[], lookups: Lookups): Promise<void>;
+  saveColumnMap(feedId: string, map: Record<string, string>): Promise<void>;
 
   insertImport(i: { feedId: string; filename: string | null; columns: string[]; rows: Row[]; sizeBytes: number; createdBy: string }): Promise<ImportRecord>;
   latestImport(feedId: string): Promise<ImportRecord | null>;

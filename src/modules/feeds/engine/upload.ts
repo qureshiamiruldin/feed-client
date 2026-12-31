@@ -57,7 +57,14 @@ export const headerName = (h: string) => norm(h.replace(/^\s*g:/i, ''));
 const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString('en-GB')} ${n === 1 ? one : many}`;
 const SCIENTIFIC = /^\d+(\.\d+)?E\+\d+$/i;
 
-export function parseUpload(bytes: Uint8Array, limits: { maxRows: number; maxColumns: number }): ParsedUpload {
+/**
+ * `idColumn` picks the column that holds the product id (default: the one named id). With a
+ * column mapping, a file can use its own name for it, such as sku.
+ */
+export function parseUpload(
+  bytes: Uint8Array,
+  limits: { maxRows: number; maxColumns: number; idColumn?: (columns: string[]) => string | null },
+): ParsedUpload {
   if (!bytes.length) throw new UploadProblem(['The file is empty.']);
   const { text, encoding } = decodeUpload(bytes);
   if (text.includes('\u0000')) throw new UploadProblem(['This does not look like a text file. Upload a CSV or tab-separated file.']);
@@ -79,8 +86,9 @@ export function parseUpload(bytes: Uint8Array, limits: { maxRows: number; maxCol
   if (unnamed.length) problems.push(`Column ${unnamed.join(', ')} has no name in the header row.`);
   const dupes = [...new Set(columns.filter((c, i) => c && columns.indexOf(c) !== i))];
   if (dupes.length) problems.push(`These columns appear twice: ${dupes.join(', ')}.`);
-  if (columns.length && !columns.includes('id')) {
-    problems.push(`A column named "id" is required (found: ${columns.slice(0, 8).join(', ')}${columns.length > 8 ? ', …' : ''}).${delimiter === ',' && columns.length === 1 ? ' The file may use a separator we could not detect.' : ''}`);
+  const idCol = columns.length ? (limits.idColumn ? limits.idColumn(columns) : columns.includes('id') ? 'id' : null) : null;
+  if (columns.length && !idCol) {
+    problems.push(`A product id column is required, named "id" or a usual name for it such as sku or product_id (found: ${columns.slice(0, 8).join(', ')}${columns.length > 8 ? ', …' : ''}).${delimiter === ',' && columns.length === 1 ? ' The file may use a separator we could not detect.' : ''}`);
   }
   if (problems.length) throw new UploadProblem(problems);
 
@@ -97,13 +105,14 @@ export function parseUpload(bytes: Uint8Array, limits: { maxRows: number; maxCol
   });
   if (longer) warnings.push(`${plural(longer, 'row')} had more values than there are columns (first on line ${firstLonger}); the extra values were ignored. A value with an unquoted ${delimiter === '\t' ? 'tab' : `"${delimiter}"`} is the usual cause.`);
   if (shorter) warnings.push(`${plural(shorter, 'row')} had fewer values than there are columns; the missing values were left empty.`);
-  const noId = rows.filter((r) => !r['id']).length;
+  const idKey = idCol ?? 'id';
+  const noId = rows.filter((r) => !r[idKey]).length;
   if (noId) warnings.push(`${plural(noId, 'product')} ${noId === 1 ? 'has' : 'have'} no id.`);
   const ids = new Set<string>();
   let dupIds = 0;
-  for (const r of rows) { const id = String(r['id'] ?? ''); if (id && ids.has(id)) dupIds++; ids.add(id); }
+  for (const r of rows) { const id = String(r[idKey] ?? ''); if (id && ids.has(id)) dupIds++; ids.add(id); }
   if (dupIds) warnings.push(`${plural(dupIds, 'product')} ${dupIds === 1 ? 'reuses' : 'reuse'} an id that appears earlier in the file.`);
-  for (const col of ['id', 'gtin', 'mpn']) {
+  for (const col of [...new Set([idKey, 'gtin', 'mpn'])]) {
     if (!columns.includes(col)) continue;
     const n = rows.filter((r) => SCIENTIFIC.test(String(r[col] ?? ''))).length;
     if (n) warnings.push(`${plural(n, 'value')} in ${col} ${n === 1 ? 'looks' : 'look'} like Excel scientific notation (e.g. 1.23E+12), which loses digits. Re-export with ${col} formatted as text.`);

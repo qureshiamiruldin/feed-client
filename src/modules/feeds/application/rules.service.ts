@@ -90,7 +90,7 @@ export class RulesService {
     const spec = this.check(body.rules, body.lookups);
     const imp = await this.repo.latestImport(feed.id);
     if (!imp) throw new AppError(409, 'NO_DATA', 'Upload the feed file to preview rules.');
-    const rows = await this.rowsCache.get(imp.id);
+    const rows = await this.rowsCache.get(imp.id, feed.columnMap);
     return this.runner.run(
       {
         kind: 'preview',
@@ -113,7 +113,7 @@ export class RulesService {
     const spec = this.check(body.rules, body.lookups);
     const imp = await this.repo.latestImport(feed.id);
     if (!imp) throw new AppError(409, 'NO_DATA', 'Upload the feed file to get suggestions.');
-    const rows = await this.rowsCache.get(imp.id);
+    const rows = await this.rowsCache.get(imp.id, feed.columnMap);
     return this.runner
       .run({ kind: 'suggest', input: { rows, rules: spec.rules, lookups: spec.lookups, checks: feed.checks } }, PREVIEW_TIMEOUT_MS)
       .catch((error: Error) => {
