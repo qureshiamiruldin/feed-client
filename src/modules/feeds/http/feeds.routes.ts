@@ -118,6 +118,10 @@ export function registerFeedRoutes(app: FastifyInstance, feeds: FeedsService, ru
     const { userId } = await authenticate(req, 'feeds:read');
     return rules.preview(FeedParams.parse(req.params).feedId, userId, PreviewBody.parse(req.body));
   });
+  app.post('/feeds/:feedId/rules/suggestions', async (req) => {
+    const { userId } = await authenticate(req, 'feeds:read');
+    return rules.suggestions(FeedParams.parse(req.params).feedId, userId, DraftBody.parse(req.body));
+  });
   app.post('/feeds/:feedId/rules/publish', async (req, reply) => {
     const { userId } = await authenticate(req, 'feeds:read');
     return reply.code(201).send(await rules.publish(FeedParams.parse(req.params).feedId, userId, PublishBody.parse(req.body ?? {}).note));

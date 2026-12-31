@@ -185,6 +185,17 @@ describe('workspaces, feeds, rules and export', () => {
     expect(res.json().details.map((d: { path: string }) => d.path)).toEqual(expect.arrayContaining(['/rules/0/name', '/rules/0/condition/op', '/rules/0/actions']));
   });
 
+  it('suggests rules from the audit and drops the ones the draft already covers', async () => {
+    const none = await post(`/feeds/${feedId}/rules/suggestions`, { rules: [], lookups: {} }, owner);
+    expect(none.statusCode).toBe(200);
+    const raw = none.json() as { suggestions: { title: string; fixes: number; rule: object }[]; unsolved: unknown[] };
+    expect(raw.suggestions.length).toBeGreaterThan(0);
+    expect(raw.suggestions.every((x) => x.fixes > 0)).toBe(true);
+    const withRules = (await post(`/feeds/${feedId}/rules/suggestions`, { rules: lenoraRules, lookups: spec.lookups }, owner)).json();
+    expect(withRules.suggestions.length).toBeLessThan(raw.suggestions.length);
+    expect((await post(`/feeds/${feedId}/rules/suggestions`, { rules: [{ name: 'x' }], lookups: {} }, owner)).statusCode).toBe(422);
+  });
+
   it('previews a draft with per-rule counts, samples and idempotency warnings', async () => {
     const preview = await post(`/feeds/${feedId}/rules/preview`, { rules: lenoraRules, lookups: spec.lookups, focusRuleId: 'r10', lookupId: 'SHRG0153_W' }, owner);
     expect(preview.statusCode).toBe(200);

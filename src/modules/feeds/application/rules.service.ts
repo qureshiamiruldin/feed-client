@@ -107,6 +107,20 @@ export class RulesService {
     });
   }
 
+  /** Rules proposed from the audit, worked out against the rules being edited (saved or not). */
+  async suggestions(feedId: string, userId: string, body: { rules: unknown; lookups: unknown }) {
+    const { feed } = await this.feeds.access(feedId, userId);
+    const spec = this.check(body.rules, body.lookups);
+    const imp = await this.repo.latestImport(feed.id);
+    if (!imp) throw new AppError(409, 'NO_DATA', 'Upload the feed file to get suggestions.');
+    const rows = await this.rowsCache.get(imp.id);
+    return this.runner
+      .run({ kind: 'suggest', input: { rows, rules: spec.rules, lookups: spec.lookups, checks: feed.checks } }, PREVIEW_TIMEOUT_MS)
+      .catch((error: Error) => {
+        throw AppError.unprocessable(error.message);
+      });
+  }
+
   async publish(feedId: string, userId: string, note: string | undefined) {
     const { feed } = await this.feeds.access(feedId, userId, true);
     const current = await this.get(feedId, userId);
